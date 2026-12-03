@@ -13,7 +13,8 @@
 //! * Windows: the setup's signature is checked against the running program's
 //!   before the app quits. The setup then runs silently once it has, for the
 //!   same scope (this user, or everyone) the app is installed for, and the app
-//!   is started again.
+//!   is started again. An `.msi` is run by `msiexec`, which shows its progress
+//!   and, for an app installed for everyone, asks Windows for permission.
 //! * Linux: the program is taken out of the tarball and copied beside the
 //!   running one. Once the app has quit it takes the old one's place, so the
 //!   menu entry `setup-linux.sh` made still opens it, and is started again.
@@ -27,17 +28,24 @@
 //! app still on the old version says why, rather than looking as if nothing
 //! was ever tried.
 //!
+//! An app whose builds are behind a sign-in says so with [`set_source`]: the
+//! download then goes out with the person's own `Authorization` header, which
+//! the app's own browser link could not send.
+//!
 //! The download goes through the system's `curl` (part of macOS, and of
 //! Windows since 10 1803) rather than the app's HTTP call: that one returns
 //! text, and a build of a hundred megabytes is not something to hold in a
 //! `String`.
 
 use std::fs;
+use std::future::Future;
 use std::io;
 use std::path::Path;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -53,6 +61,48 @@ pub enum Stage {
     Checking,
     /// The new version is ready; the app quits and the swap happens.
     Installing,
+}
+
+/// The `Authorization` header for an address, `None` for one that takes none,
+/// or why there is no sign-in to give, in words for the person.
+pub type Authorization =
+    fn(String) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>>;
+
+/// Where an app's builds come from, when the address in `latest.json` can't
+/// simply be opened by anyone.
+#[derive(Clone, Copy)]
+pub struct Source {
+    /// Asked just before each download. It decides which addresses get the
+    /// person's sign-in: `latest.json` is a remote file, so answer `None` for
+    /// any host but the one the builds are on.
+    pub authorization: Authorization,
+    /// A web page where the build can be fetched by hand, signing in as one
+    /// does in a browser. The banner's button opens it instead of the file's
+    /// own address.
+    pub page: &'static str,
+}
+
+static SOURCE: OnceLock<Source> = OnceLock::new();
+
+/// Once, beside [`crate::init`]. A second call changes nothing.
+pub fn set_source(source: Source) {
+    let _ = SOURCE.set(source);
+}
+
+/// What the download of `url` must be sent with. `Ok(None)` for an app that
+/// named no [`Source`].
+pub async fn authorization(url: &str) -> Result<Option<String>, String> {
+    match SOURCE.get() {
+        Some(source) => (source.authorization)(url.to_string()).await,
+        None => Ok(None),
+    }
+}
+
+/// The address to open when the person fetches `info`'s build themselves.
+pub fn manual_download(info: &UpdateInfo) -> String {
+    SOURCE
+        .get()
+        .map_or_else(|| info.download_url.clone(), |s| s.page.to_string())
 }
 
 /// Whether [`install`] can put `info`'s build in place on this computer. Cheap:
@@ -72,13 +122,19 @@ pub fn installable(info: &UpdateInfo) -> bool {
 /// Downloads, checks and prepares the new build, then starts what swaps it in
 /// once this process exits. On `Ok` the caller quits the app at once. Blocking:
 /// run it off the UI thread. `progress` is called from this thread.
-pub fn install(info: &UpdateInfo, progress: &dyn Fn(Stage)) -> Result<(), String> {
+/// `authorization` is what [`authorization`](fn@authorization) gave for the
+/// build's address.
+pub fn install(
+    info: &UpdateInfo,
+    authorization: Option<&str>,
+    progress: &dyn Fn(Stage),
+) -> Result<(), String> {
     let target = target(&info.download_url).ok_or("this copy can't update itself")?;
     let app = crate::app().ok_or("the app isn't named")?;
     let dir = private_dir(&std::env::temp_dir(), app.id)?;
     let file = dir.join(file_name(&info.download_url));
 
-    let prepared = download(&info.download_url, &file, app, progress)
+    let prepared = download(&info.download_url, &file, app, authorization, progress)
         .and_then(|()| {
             progress(Stage::Checking);
             check_digest(&file, &info.sha256)
@@ -175,9 +231,15 @@ fn failure_in(text: &str, current: &str) -> Option<String> {
     )
 }
 
-/// The last part of the address's path, without the query: `x.dmg`.
+/// What the build is called: `x.dmg`. The last part of the address's path, or,
+/// for a file read through a repository's API (`…/items?path=/macos/x.dmg&…`),
+/// of its `path` parameter.
 fn file_name(url: &str) -> String {
-    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let (path, query) = url.split_once(['?', '#']).unwrap_or((url, ""));
+    let path = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("path="))
+        .unwrap_or(path);
     let name = path.rsplit('/').next().unwrap_or_default();
     // From a remote file: nothing that could climb out of the folder.
     if name.is_empty() || name.contains(['\\', ':']) || name.starts_with('.') {
@@ -193,15 +255,20 @@ fn download(
     url: &str,
     file: &Path,
     app: &crate::App,
+    authorization: Option<&str>,
     progress: &dyn Fn(Stage),
 ) -> Result<(), String> {
     progress(Stage::Downloading(0));
+    // On curl's standard input, never its command line: every account on the
+    // computer can read that.
+    let config = authorization.map(curl_header).transpose()?;
     let mut child = quiet(Command::new(if cfg!(windows) {
         "curl.exe"
     } else {
         "curl"
     }))
     .args(["--fail", "--silent", "--show-error", "--location"])
+    .args(["--config", "-"])
     .args(["--proto", "=https", "--proto-redir", "=https"])
     .args(["--retry", "2", "--connect-timeout", "15"])
     .arg("--user-agent")
@@ -210,11 +277,21 @@ fn download(
     .arg(file)
     .arg("--url")
     .arg(url)
-    .stdin(Stdio::null())
+    .stdin(Stdio::piped())
     .stdout(Stdio::null())
     .stderr(Stdio::piped())
     .spawn()
     .map_err(|e| format!("couldn't start curl: {e}"))?;
+    // Dropped at the end of the statement, which is the end curl waits for.
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Some(config) = config {
+            if let Err(e) = io::Write::write_all(&mut stdin, config.as_bytes()) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("couldn't hand curl the sign-in: {e}"));
+            }
+        }
+    }
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
@@ -232,20 +309,60 @@ fn download(
         let _ = io::Read::read_to_string(&mut stderr, &mut err);
     }
     let err = err.trim().trim_start_matches("curl: ").to_string();
-    Err(if err.is_empty() {
+    Err(download_error(&err, authorization.is_some()))
+}
+
+/// What `curl` said, in words. A refusal of a signed-in download is about the
+/// account: a repository answers 404 to one that may not read it.
+fn download_error(err: &str, signed_in: bool) -> String {
+    let refused = ["error: 401", "error: 403", "error: 404"]
+        .iter()
+        .any(|code| err.contains(code));
+    if signed_in && refused {
+        format!("your sign-in was refused, or its account can't read the download ({err})")
+    } else if err.is_empty() {
         "the download failed".to_string()
     } else {
         format!("the download failed ({err})")
-    })
+    }
+}
+
+/// The line of `curl`'s configuration that sends `value` as `Authorization`.
+fn curl_header(value: &str) -> Result<String, String> {
+    // Anything that could end the quoted string and add an option of its own.
+    if value
+        .chars()
+        .any(|c| c.is_control() || c == '"' || c == '\\')
+    {
+        return Err("the sign-in holds characters that can't be sent".to_string());
+    }
+    Ok(format!("header = \"Authorization: {value}\"\n"))
 }
 
 fn check_digest(file: &Path, expected: &str) -> Result<(), String> {
     let got = sha256(file).map_err(|e| format!("couldn't read the download: {e}"))?;
     if got.eq_ignore_ascii_case(expected.trim()) {
         Ok(())
+    } else if is_web_page(file) {
+        // A server that wants a sign-in can answer with its page for one, and
+        // no error: Azure DevOps does.
+        Err(
+            "a web page came back instead of the download, usually a refused or expired sign-in"
+                .to_string(),
+        )
     } else {
         Err("the download doesn't match the published digest".to_string())
     }
+}
+
+/// Whether `file` starts as HTML does. No build does.
+fn is_web_page(file: &Path) -> bool {
+    let mut start = Vec::new();
+    let read = fs::File::open(file)
+        .and_then(|f| io::Read::read_to_end(&mut io::Read::take(f, 512), &mut start));
+    let text = String::from_utf8_lossy(&start).to_ascii_lowercase();
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    read.is_ok() && (text.starts_with("<!doctype html") || text.starts_with("<html"))
 }
 
 fn sha256(file: &Path) -> io::Result<String> {
@@ -482,20 +599,39 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 
 // ── Windows ───────────────────────────────────────────────────────────────
 
-/// The running program, when it was put there by the app's setup program
-/// (Inno Setup leaves `unins000.exe` beside it) and the build is that setup.
+/// The running program, when it was put there by the kind of installer the
+/// build is: the app's setup program (Inno Setup leaves `unins000.exe` beside
+/// it), or an `.msi`, which leaves none and installs under Program Files or the
+/// person's local programs.
 #[cfg(windows)]
 fn target(url: &str) -> Option<Target> {
-    if extension(url) != "exe" {
-        return None;
-    }
+    let msi = match extension(url).as_str() {
+        "exe" => false,
+        "msi" => true,
+        _ => return None,
+    };
     let exe = std::env::current_exe().ok()?;
     let folder = exe.parent()?;
     let from_setup = fs::read_dir(folder).ok()?.filter_map(Result::ok).any(|e| {
         let name = e.file_name().to_string_lossy().to_ascii_lowercase();
         name.starts_with("unins") && name.ends_with(".exe")
     });
-    from_setup.then_some(Target { exe })
+    // A `cargo` build is in neither place.
+    let installed = [
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "LOCALAPPDATA",
+    ]
+    .iter()
+    .filter_map(std::env::var_os)
+    .any(|dir| exe.starts_with(dir));
+    let ours = if msi {
+        !from_setup && installed
+    } else {
+        from_setup
+    };
+    ours.then_some(Target { exe })
 }
 
 #[cfg(windows)]
@@ -577,10 +713,15 @@ impl Swap {
         const SCRIPT: &str = "
 $ErrorActionPreference = 'SilentlyContinue'
 Wait-Process -Id $env:KIT_PID -Timeout 60
-$p = Start-Process -FilePath $env:KIT_SETUP -Wait -PassThru -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', $env:KIT_SCOPE)
+if ($env:KIT_SETUP -like '*.msi') {
+  $q = [char]34
+  $p = Start-Process -FilePath msiexec.exe -Wait -PassThru -ArgumentList @('/i', ($q + $env:KIT_SETUP + $q), '/passive', '/norestart')
+} else {
+  $p = Start-Process -FilePath $env:KIT_SETUP -Wait -PassThru -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', $env:KIT_SCOPE)
+}
 if ($null -eq $p) {
   Add-Content -LiteralPath $env:KIT_RECORD -Value 'Windows didn''t let the setup start (an antivirus may have blocked it)'
-} elseif ($p.ExitCode -ne 0) {
+} elseif ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {
   Add-Content -LiteralPath $env:KIT_RECORD -Value \"the setup stopped with code $($p.ExitCode)\"
 }
 Remove-Item -LiteralPath $env:KIT_DIR -Recurse -Force
@@ -792,6 +933,35 @@ mod tests {
         assert_eq!(file_name("https://x/a\\..\\b.exe"), "update");
     }
 
+    /// A repository's API names the file in a parameter, and the update check
+    /// adds its own mark after the last one.
+    #[test]
+    fn a_file_read_from_a_repository_is_named_after_its_path_parameter() {
+        let url = "https://x/_apis/git/repositories/r/items?path=/macos/App.dmg&api-version=7.1&from=update?src=updater";
+        assert_eq!(file_name(url), "App.dmg");
+        assert_eq!(extension(url), "dmg");
+        assert_eq!(file_name("https://x/items?path=/a/..&v=1"), "update");
+    }
+
+    #[test]
+    fn the_sign_in_is_one_line_of_curl_configuration() {
+        assert_eq!(
+            curl_header("Bearer abc.def-_=").as_deref(),
+            Ok("header = \"Authorization: Bearer abc.def-_=\"\n")
+        );
+        for value in ["a\"\noutput = \"/x", "a\nurl = x", "a\\"] {
+            assert!(curl_header(value).is_err(), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_sign_in_is_said_as_such() {
+        let err = "(22) The requested URL returned error: 404";
+        assert!(download_error(err, true).starts_with("your sign-in was refused"));
+        assert!(download_error(err, false).starts_with("the download failed"));
+        assert_eq!(download_error("", true), "the download failed");
+    }
+
     #[test]
     fn the_digest_is_checked() {
         let dir = std::env::temp_dir().join(format!("kit-digest-{}", std::process::id()));
@@ -802,6 +972,9 @@ mod tests {
         assert_eq!(check_digest(&file, abc), Ok(()));
         assert_eq!(check_digest(&file, &abc.to_uppercase()), Ok(()));
         assert!(check_digest(&file, &abc.replace('b', "c")).is_err());
+        fs::write(&file, b"\r\n<!DOCTYPE html><html>Sign in</html>").unwrap();
+        let refused = check_digest(&file, abc).unwrap_err();
+        assert!(refused.contains("sign-in"), "{refused}");
         let _ = fs::remove_dir_all(&dir);
     }
 

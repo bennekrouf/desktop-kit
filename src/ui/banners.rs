@@ -5,6 +5,9 @@
 //! Each looks for itself a few seconds after start-up, so neither slows a cold
 //! start, and says nothing when it finds nothing or can't ask. The update
 //! check looks again once a day while the app stays open.
+//!
+//! An install that fails keeps its banner, with the reason, a button to try
+//! again and one to fetch the build by hand.
 
 use std::time::Duration;
 
@@ -108,9 +111,26 @@ pub fn Banners(
         failed.set(None);
         installing.set(Some(Stage::Downloading(0)));
         spawn(async move {
+            // The release may have been replaced since the check, and its
+            // digest with it.
+            let info = match update_check::check().await {
+                Some(fresh) => {
+                    update.set(Some(fresh.clone()));
+                    fresh
+                }
+                None => info,
+            };
+            let authorization = match self_update::authorization(&info.download_url).await {
+                Ok(authorization) => authorization,
+                Err(e) => {
+                    failed.set(Some(e));
+                    installing.set(None);
+                    return;
+                }
+            };
             let (tx, rx) = tokio::sync::watch::channel(Stage::Downloading(0));
             let job = tokio::task::spawn_blocking(move || {
-                self_update::install(&info, &|stage| {
+                self_update::install(&info, authorization.as_deref(), &|stage| {
                     let _ = tx.send(stage);
                 })
             });
@@ -162,9 +182,10 @@ pub fn Banners(
                         }
                     }
                     if installing().is_none() {
-                        // One button. A copy that can't replace itself (a
-                        // `cargo` build, a folder that isn't the person's)
-                        // gets the build in the browser instead.
+                        // One button, and a second once an install has failed.
+                        // A copy that can't replace itself (a `cargo` build, a
+                        // folder that isn't the person's) gets the build in
+                        // the browser instead.
                         if crate::policy::get().disable_self_update {
                             span {
                                 class: "kit-banner-note",
@@ -179,7 +200,20 @@ pub fn Banners(
                                     let info = info.clone();
                                     move |_| install(info.clone())
                                 },
-                                "Install & restart"
+                                if failed().is_some() { "Try again" } else { "Install & restart" }
+                            }
+                            if failed().is_some() {
+                                button {
+                                    class: "kit-banner-link",
+                                    title: "Get {info.latest_version} in your browser and install it yourself",
+                                    onclick: {
+                                        let info = info.clone();
+                                        move |_| {
+                                            crate::browser::open(&self_update::manual_download(&info));
+                                        }
+                                    },
+                                    "Download in browser"
+                                }
                             }
                         } else {
                             // A button, not a link: the address comes from a
@@ -191,7 +225,7 @@ pub fn Banners(
                                     let info = info.clone();
                                     move |_| {
                                         clicked(info.latest_version.clone());
-                                        crate::browser::open(&info.download_url);
+                                        crate::browser::open(&self_update::manual_download(&info));
                                     }
                                 },
                                 "Download"
