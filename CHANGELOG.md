@@ -9,6 +9,15 @@ in the pull request that takes the change; this file is the kit's history.
 
 ### Added
 
+- Install & restart for builds behind a sign-in: an app calls
+  `self_update::set_source` with how to get the `Authorization` header for a
+  download and a web page to fetch the build by hand. The header reaches `curl`
+  on its standard input, not its command line. `self_update::install` takes it
+  as a new second argument (the banner is its only caller).
+- Install & restart for an `.msi` on Windows, and for a file read through a
+  repository's API, named in the address's `path` parameter.
+- A failed install shows "Try again" and "Download in browser", and each
+  attempt reads `latest.json` again first.
 - The "Use it from Claude or Codex" window installs the app's MCP server
   instead of explaining how: for Claude Desktop, Claude Code, Codex and VS Code
   it shows whether the server is installed and running, with Install, Update
