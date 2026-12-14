@@ -1,13 +1,14 @@
 //! Adding the app's MCP server to the clients on this computer, taking it out
-//! again, and what each one has: what the "Use it from Claude or Codex" window
+//! again, and what each one has: what the "Use it from your AI assistant" window
 //! does by itself instead of explaining.
 //!
-//! Claude Code and Codex are changed through their own commands (`claude mcp`,
-//! `codex mcp`), which know how to write files a running session also writes.
-//! Claude Desktop and VS Code have no such command, so their file is edited:
+//! Claude Code, Codex (ChatGPT's agent) and Hermes are changed through their own
+//! commands (`claude mcp`, `codex mcp`, `hermes mcp`), which know how to write
+//! files a running session also writes. Hermes's file is only read, to tell what
+//! it has. Claude Desktop and Cursor have no such command, so their file is edited:
 //! only this app's entry, every other byte of every other entry kept, after a
-//! copy to `<file>.mayorana.bak`. A file that is not plain JSON (VS Code
-//! allows comments) is left alone, rather than losing what is in it.
+//! copy to `<file>.mayorana.bak`. A file that is not plain JSON (one with
+//! comments) is left alone, rather than losing what is in it.
 
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -28,37 +29,56 @@ const ANSWER: Duration = Duration::from_secs(30);
 /// An MCP client this can set up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Client {
+    /// ChatGPT reaches a server on this computer through Codex, its agent, signed
+    /// in with the ChatGPT account: the ChatGPT app and chatgpt.com only take
+    /// servers on the internet.
+    Codex,
     ClaudeDesktop,
     ClaudeCode,
-    Codex,
-    VsCode,
+    Cursor,
+    /// xAI's Grok Bot runs on a computer of its own in the cloud: a command it is
+    /// given runs there, never here. Shown so nobody looks for it in vain.
+    GrokBot,
+    /// Nous Research's Hermes Agent.
+    Hermes,
 }
 
 impl Client {
-    pub const ALL: [Client; 4] = [
+    pub const ALL: [Client; 6] = [
+        Client::Codex,
         Client::ClaudeDesktop,
         Client::ClaudeCode,
-        Client::Codex,
-        Client::VsCode,
+        Client::Cursor,
+        Client::GrokBot,
+        Client::Hermes,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Client::ClaudeDesktop => "Claude Desktop",
+            Client::Codex => "ChatGPT",
+            Client::ClaudeDesktop => "Claude",
             Client::ClaudeCode => "Claude Code",
-            Client::Codex => "Codex",
-            Client::VsCode => "VS Code",
+            Client::Cursor => "Cursor",
+            Client::GrokBot => "GrokBot",
+            Client::Hermes => "Hermes",
         }
     }
 
     /// What of it gets the server.
     pub fn about(self) -> &'static str {
         match self {
-            Client::ClaudeDesktop => "the Chat side",
+            Client::Codex => "through Codex: CLI, app and IDE extension",
+            Client::ClaudeDesktop => "the desktop app",
             Client::ClaudeCode => "terminal and Code tab",
-            Client::Codex => "CLI, app and IDE extension",
-            Client::VsCode => "GitHub Copilot",
+            Client::Cursor => "agent and chat",
+            Client::GrokBot => "runs in the cloud",
+            Client::Hermes => "Nous Research agent",
         }
+    }
+
+    /// Whether it can start a server on this computer at all.
+    pub fn local(self) -> bool {
+        self != Client::GrokBot
     }
 }
 
@@ -76,6 +96,8 @@ pub enum State {
     Elsewhere(String),
     /// Why it could not be told.
     Unreadable(String),
+    /// The client runs elsewhere and cannot start anything on this computer.
+    Remote,
 }
 
 impl State {
@@ -184,10 +206,13 @@ pub fn unstable(command: &str) -> Option<String> {
 /// Where the clients keep what they know, and how their commands are run.
 struct Places {
     desktop: Option<PathBuf>,
-    vscode: Option<PathBuf>,
+    cursor: Option<PathBuf>,
     claude_json: Option<PathBuf>,
+    /// Hermes's `config.yaml`, read only.
+    hermes_yaml: Option<PathBuf>,
     claude: Option<PathBuf>,
     codex: Option<PathBuf>,
+    hermes: Option<PathBuf>,
     path: OsString,
     vars: Vec<(String, String)>,
 }
@@ -207,10 +232,12 @@ impl Places {
             .map(|(_, v)| PathBuf::from(v));
         Places {
             desktop: super::desktop_config_file(),
-            vscode: vscode_config_file(),
+            cursor: home.as_ref().map(|h| h.join(".cursor").join("mcp.json")),
+            hermes_yaml: home.as_ref().map(|h| h.join(".hermes").join("config.yaml")),
             claude_json: config_dir.or(home).map(|d| d.join(".claude.json")),
             claude: find("claude", &path),
             codex: find("codex", &path),
+            hermes: find("hermes", &path),
             path,
             vars,
         }
@@ -218,7 +245,8 @@ impl Places {
 
     fn state(&self, client: Client, id: &str, command: &str) -> State {
         let found = match client {
-            Client::ClaudeDesktop | Client::VsCode => match self.file(client) {
+            Client::GrokBot => return State::Remote,
+            Client::ClaudeDesktop | Client::Cursor => match self.file(client) {
                 Some((file, key)) => in_file(file, key, id),
                 None => return State::Missing,
             },
@@ -237,6 +265,16 @@ impl Places {
                 Some(codex) => self.in_codex(codex, id),
                 None => return State::Missing,
             },
+            Client::Hermes => {
+                let found = match &self.hermes_yaml {
+                    Some(file) => read(file).map(|text| in_hermes(&text, id)),
+                    None => Ok(None),
+                };
+                if self.hermes.is_none() && !matches!(found, Ok(Some(_))) {
+                    return State::Missing;
+                }
+                found
+            }
         };
         match found {
             Err(why) => State::Unreadable(why),
@@ -257,7 +295,7 @@ impl Places {
     fn file(&self, client: Client) -> Option<(&Path, &'static str)> {
         let (file, key) = match client {
             Client::ClaudeDesktop => (self.desktop.as_deref()?, "mcpServers"),
-            Client::VsCode => (self.vscode.as_deref()?, "servers"),
+            Client::Cursor => (self.cursor.as_deref()?, "mcpServers"),
             _ => return None,
         };
         file.parent()?.is_dir().then_some((file, key))
@@ -265,14 +303,10 @@ impl Places {
 
     fn install(&self, client: Client, id: &str, command: &str) -> Result<(), String> {
         match client {
-            Client::ClaudeDesktop | Client::VsCode => {
+            Client::GrokBot => Err(remote(client)),
+            Client::ClaudeDesktop | Client::Cursor => {
                 let (file, key) = self.file(client).ok_or_else(|| absent(client))?;
-                // VS Code wants the type, Claude Desktop does without.
-                let entry = if client == Client::VsCode {
-                    json!({ "type": "stdio", "command": command, "args": ["mcp"] })
-                } else {
-                    json!({ "command": command, "args": ["mcp"] })
-                };
+                let entry = json!({ "command": command, "args": ["mcp"] });
                 edit_file(file, key, id, Some(&entry))
             }
             Client::ClaudeCode => {
@@ -303,12 +337,30 @@ impl Places {
                 self.run(codex, &["mcp", "add", id, "--", command, "mcp"])
                     .map(drop)
             }
+            Client::Hermes => {
+                let hermes = self.hermes.as_deref().ok_or_else(|| absent(client))?;
+                // A name it has goes first, so the new entry is the only one.
+                let had = match &self.hermes_yaml {
+                    Some(file) => in_hermes(&read(file)?, id).is_some(),
+                    None => false,
+                };
+                if had {
+                    self.uninstall(client, id)?;
+                }
+                // `--args` comes last: everything after it is an argument.
+                self.run(
+                    hermes,
+                    &["mcp", "add", id, "--command", command, "--args", "mcp"],
+                )
+                .map(drop)
+            }
         }
     }
 
     fn uninstall(&self, client: Client, id: &str) -> Result<(), String> {
         match client {
-            Client::ClaudeDesktop | Client::VsCode => {
+            Client::GrokBot => Err(remote(client)),
+            Client::ClaudeDesktop | Client::Cursor => {
                 let (file, key) = self.file(client).ok_or_else(|| absent(client))?;
                 edit_file(file, key, id, None)
             }
@@ -320,6 +372,10 @@ impl Places {
             Client::Codex => {
                 let codex = self.codex.as_deref().ok_or_else(|| absent(client))?;
                 self.run(codex, &["mcp", "remove", id]).map(drop)
+            }
+            Client::Hermes => {
+                let hermes = self.hermes.as_deref().ok_or_else(|| absent(client))?;
+                self.run(hermes, &["mcp", "remove", id]).map(drop)
             }
         }
     }
@@ -354,14 +410,76 @@ fn absent(client: Client) -> String {
     format!("{} was not found on this computer.", client.name())
 }
 
-/// VS Code's own list of servers, for every project.
-fn vscode_config_file() -> Option<PathBuf> {
-    let base = if cfg!(target_os = "macos") {
-        dirs::home_dir()?.join("Library/Application Support")
-    } else {
-        dirs::config_dir()?
-    };
-    Some(base.join("Code").join("User").join("mcp.json"))
+fn remote(client: Client) -> String {
+    format!(
+        "{} runs on a computer of its own in the cloud: it can\u{2019}t start an app on this one.",
+        client.name()
+    )
+}
+
+/// Server `id` in Hermes's `config.yaml`, as `{"command", "args"}`: only what
+/// `hermes mcp add` writes is understood (a block under `mcp_servers`, its
+/// `args` a flow list or a block list), enough to tell what it starts.
+fn in_hermes(text: &str, id: &str) -> Option<Value> {
+    fn indent(l: &str) -> usize {
+        l.len() - l.trim_start().len()
+    }
+    fn unquote(v: &str) -> String {
+        let v = v.trim();
+        let v = v.split(" #").next().unwrap_or(v).trim();
+        if let Ok(s) = serde_json::from_str::<String>(v) {
+            return s;
+        }
+        v.strip_prefix('\'')
+            .and_then(|v| v.strip_suffix('\''))
+            .map_or_else(|| v.to_string(), |v| v.replace("''", "'"))
+    }
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .collect();
+    let top = lines.iter().position(|l| l.trim_end() == "mcp_servers:")?;
+    let block: Vec<&str> = lines[top + 1..]
+        .iter()
+        .take_while(|l| indent(l) > 0)
+        .copied()
+        .collect();
+    let depth = indent(block.first()?);
+    let names = [format!("{id}:"), format!("\"{id}\":"), format!("'{id}':")];
+    let at = block
+        .iter()
+        .position(|l| indent(l) == depth && names.iter().any(|n| l.trim() == n))?;
+    let entry: Vec<&str> = block[at + 1..]
+        .iter()
+        .take_while(|l| indent(l) > depth)
+        .copied()
+        .collect();
+    let mut command = String::new();
+    let mut args: Vec<String> = Vec::new();
+    for (i, l) in entry.iter().enumerate() {
+        let t = l.trim();
+        if let Some(v) = t.strip_prefix("command:") {
+            command = unquote(v);
+        } else if let Some(v) = t.strip_prefix("args:") {
+            let v = v.trim();
+            if let Some(list) = v.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                args = list
+                    .split(',')
+                    .map(unquote)
+                    .filter(|a| !a.is_empty())
+                    .collect();
+            } else {
+                // A block list: as deep as `args`, or deeper.
+                let d = indent(l);
+                args = entry[i + 1..]
+                    .iter()
+                    .take_while(|n| indent(n) >= d && n.trim_start().starts_with("- "))
+                    .map(|n| unquote(&n.trim_start()[2..]))
+                    .collect();
+            }
+        }
+    }
+    Some(json!({ "command": command, "args": args }))
 }
 
 /// Where commands are looked for: what the login shell says, what this process
@@ -636,13 +754,14 @@ fn client_of(line: &str) -> Option<Client> {
         Some(Client::ClaudeDesktop)
     } else if file.starts_with("codex") || p.contains("/codex.app/") {
         Some(Client::Codex)
-    } else if p.contains("/visual studio code.app/")
-        || p.contains("/microsoft vs code/")
-        || p.contains("/share/code/")
-        || file == "code"
-        || file == "code.exe"
+    } else if p.contains("/cursor.app/")
+        || p.contains("/programs/cursor/")
+        || file == "cursor"
+        || file == "cursor.exe"
     {
-        Some(Client::VsCode)
+        Some(Client::Cursor)
+    } else if file == "hermes" || p.contains("/.hermes/") {
+        Some(Client::Hermes)
     } else {
         None
     }

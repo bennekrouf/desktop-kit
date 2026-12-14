@@ -1,5 +1,6 @@
-//! The "Use it from Claude or Codex" window: adds the app's MCP server to the clients on this
-//! computer and takes it out again, with what each one has, whether it runs it now, and a test.
+//! The "Use it from your AI assistant" window: adds the app's MCP server to the clients on this
+//! computer and takes it out again, each shown with its logo, with what each one has, whether
+//! it runs it now, and a test.
 //! The steps by hand stay below, for any other client. What Claude can do there, and what to
 //! ask it first, is the app's own.
 
@@ -18,6 +19,22 @@ const STYLE: &str = include_str!("connect.css");
 /// How often what runs is looked at again while the window is open. Asking Windows
 /// starts PowerShell: less often there.
 const LOOK: Duration = Duration::from_secs(if cfg!(windows) { 15 } else { 4 });
+
+/// Each client's logo, as a picture the page can show: on a light tile of its own, so the
+/// brand's colours read the same in a light or a dark window.
+fn logo(client: Client) -> String {
+    use base64::Engine;
+    let (mime, bytes): (&str, &[u8]) = match client {
+        Client::Codex => ("svg+xml", include_bytes!("logos/chatgpt.svg")),
+        Client::ClaudeDesktop => ("svg+xml", include_bytes!("logos/claude.svg")),
+        Client::ClaudeCode => ("svg+xml", include_bytes!("logos/claude-code.svg")),
+        Client::Cursor => ("svg+xml", include_bytes!("logos/cursor.svg")),
+        Client::GrokBot => ("png", include_bytes!("logos/grokbot.png")),
+        Client::Hermes => ("svg+xml", include_bytes!("logos/hermes.svg")),
+    };
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    format!("data:image/{mime};base64,{data}")
+}
 
 /// What is being done to a client.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -198,7 +215,7 @@ pub fn ConnectWindow(
                 class: "kit-pro-window kit-connect-window",
                 onclick: move |e| e.stop_propagation(),
                 div { class: "kit-pro-head",
-                    h2 { "Use {name} from Claude or Codex" }
+                    h2 { "Use {name} from your AI assistant" }
                     button { class: "kit-pro-close", title: "Close", onclick: move |_| on_close.call(()), "×" }
                 }
                 div { class: "kit-pro-body",
@@ -251,9 +268,9 @@ pub fn ConnectWindow(
                         if let Some(caution) = caution {
                             "{caution} "
                         }
-                        "Claude and ChatGPT in the browser (claude.ai, chatgpt.com) can\u{2019}t use this: they only connect \
-                         to servers on the internet, and {name} runs on your computer. If you use ChatGPT, \
-                         install it in Codex."
+                        "Claude and ChatGPT in the browser (claude.ai, chatgpt.com) and GrokBot can\u{2019}t use this: they only \
+                         connect to servers on the internet, and {name} runs on your computer. For ChatGPT, \
+                         it is installed in Codex, signed in with your ChatGPT account."
                     }
                 }
             }
@@ -279,19 +296,28 @@ fn ClientRow(view: View, client: Client, blocked: bool) -> Element {
         Some(State::Installed) => ("good", "Installed"),
         Some(State::Elsewhere(_)) => ("warn", "Installed from another place"),
         Some(State::Unreadable(_)) => ("warn", "Could not check"),
+        Some(State::Remote) => ("", "Can\u{2019}t reach this computer"),
     };
     let detail = match &state {
         Some(State::Elsewhere(path)) => {
             Some(format!("It starts {path}. Update points it to this one."))
         }
         Some(State::Unreadable(why)) => Some(why.clone()),
+        Some(State::Remote) => Some(format!(
+            "{} runs on its own computer in the cloud, so it can\u{2019}t start an app on yours. \
+             Use one of the others for this.",
+            client.name()
+        )),
         _ => None,
     };
     let updates = matches!(state, Some(State::Elsewhere(_)));
     let installable = state.as_ref().is_some_and(State::installable);
     let added = state.as_ref().is_some_and(State::added);
     rsx! {
-        div { class: "kit-connect-client",
+        div { class: if client.local() { "kit-connect-client" } else { "kit-connect-client remote" },
+            span { class: "kit-connect-logo",
+                img { src: logo(client), alt: "", draggable: "false" }
+            }
             div { class: "kit-connect-who",
                 strong { "{client.name()}" }
                 span { class: "kit-connect-about", "{client.about()}" }
@@ -385,6 +411,7 @@ fn ByHand(id: &'static str, name: &'static str, connect: Connect) -> Element {
         desktop,
         code,
         codex,
+        hermes,
         config_path,
     } = connect;
     rsx! {
@@ -413,8 +440,16 @@ fn ByHand(id: &'static str, name: &'static str, connect: Connect) -> Element {
             Snippet { text: desktop }
             h3 { "Claude Code" }
             Snippet { text: code }
-            h3 { "Codex" }
+            h3 { "ChatGPT (Codex)" }
             Snippet { text: codex }
+            h3 { "Cursor" }
+            p { class: "kit-pro-hint",
+                "Add the same "
+                code { "mcpServers" }
+                " entry as for Claude to ~/.cursor/mcp.json."
+            }
+            h3 { "Hermes" }
+            Snippet { text: hermes }
         }
     }
 }

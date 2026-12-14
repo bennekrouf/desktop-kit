@@ -12,7 +12,7 @@
 //! An app that serves the media library ([`Server::library`]) gets its tools
 //! and instructions added after its own, and its calls answered first.
 //!
-//! [`clients`] adds the server to Claude, Codex and VS Code.
+//! [`clients`] adds the server to ChatGPT (through Codex), Claude, Claude Code, Cursor and Hermes.
 
 pub mod clients;
 
@@ -182,7 +182,7 @@ impl Server {
     }
 }
 
-/// What connecting a client to the app takes, as the app's "Use it from Claude or Codex"
+/// What connecting a client to the app takes, as the app's "Use it from your AI assistant"
 /// window shows it: the command that starts its server, Claude Desktop's config entry, and
 /// the one line that adds it to Claude Code or Codex.
 #[derive(Clone, Debug, PartialEq)]
@@ -197,6 +197,8 @@ pub struct Connect {
     /// The one line that adds it to Codex. Its CLI, IDE extension and app share one list of
     /// servers, each one there for every project.
     pub codex: String,
+    /// The one line that adds it to Hermes Agent. `--args` comes last.
+    pub hermes: String,
     /// Where Claude Desktop keeps its config.
     pub config_path: &'static str,
 }
@@ -218,6 +220,7 @@ impl Connect {
             desktop: serde_json::to_string_pretty(&config).unwrap_or_default(),
             code: format!("claude mcp add {id} --scope user -- \"{command}\" mcp"),
             codex: format!("codex mcp add {id} -- \"{command}\" mcp"),
+            hermes: format!("hermes mcp add {id} --command \"{command}\" --args mcp"),
             config_path: if cfg!(target_os = "windows") {
                 "%APPDATA%\\Claude\\claude_desktop_config.json"
             } else if cfg!(target_os = "macos") {
@@ -423,5 +426,9 @@ mod tests {
             "claude mcp add trackcut --scope user -- \"/A B/trackcut\" mcp"
         );
         assert_eq!(c.codex, "codex mcp add trackcut -- \"/A B/trackcut\" mcp");
+        assert_eq!(
+            c.hermes,
+            "hermes mcp add trackcut --command \"/A B/trackcut\" --args mcp"
+        );
     }
 }

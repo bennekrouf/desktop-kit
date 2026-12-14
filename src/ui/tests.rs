@@ -298,9 +298,14 @@ fn the_connect_window_gives_every_client_its_step_and_the_app_its_words() {
     let html = without_style(dioxus_ssr::render(&dom));
     for text in [
         "Claude can read your things.",
-        "Claude Desktop",
+        "ChatGPT",
+        "Claude",
         "Claude Code",
-        "Codex",
+        "Cursor",
+        "GrokBot",
+        "Hermes",
+        "data:image/svg+xml;base64,",
+        "data:image/png;base64,",
         "Ask: “What is new?”",
         "Your things go to the model.",
         "claude.ai",
