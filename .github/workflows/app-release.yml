@@ -637,6 +637,7 @@ jobs:
       # on the server.
       - name: Publish artifacts to mayorana.ch
         env:
+          NEEDS: ${{ toJSON(needs) }}
           SSH_KEY: ${{ secrets.DIST_SSH_KEY }}
           SSH_HOST: ${{ secrets.DIST_SSH_HOST }}
           SSH_USER: ${{ secrets.DIST_SSH_USER }}
@@ -702,6 +703,21 @@ jobs:
             echo "::warning::latest/ already serves $PUBLISHED, newer than $VER — leaving it; $TAG is at $ROOT/$TAG/."
             exit 0
           fi
+          # latest/ moves only when every platform built. A build that did not
+          # finish (no macOS runner: GitAgent v0.1.206, PublishKit v0.1.69) used to
+          # be synced anyway, and --delete then took the previous .dmg off latest/:
+          # the public download link went 404. Such a release is now at its
+          # versioned URL only, latest/ stays on the previous complete release (its
+          # own latest.json and checksums, so nothing is served under the wrong
+          # version), and the run fails at its last step. Re-running the failed
+          # jobs finishes the release.
+          INCOMPLETE=$(jq -r 'to_entries[] | select(.key | startswith("build-")) | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"$NEEDS" | paste -sd' ' -)
+          if [ -n "$INCOMPLETE" ]; then
+            echo "::error::$TAG is incomplete ($INCOMPLETE) — published at $ROOT/$TAG/ only; latest/ left on the previous complete release."
+            echo "INCOMPLETE_RELEASE=$INCOMPLETE" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
           upload -av --delete --chmod=F644 -e "$SSH" release/ "$SSH_USER@$SSH_HOST:$ROOT/latest/"
           echo "Published $TAG → $SSH_HOST:$ROOT/{$TAG,latest}/"
 
@@ -752,3 +768,10 @@ jobs:
             gh release create "$TAG" --title "$APP_NAME $TAG" --notes-file notes.md \
               release/latest.json release/releases.json
           fi
+
+      # Last, so the GitHub Release above is created either way.
+      - name: Fail when a platform is missing
+        if: env.INCOMPLETE_RELEASE != ''
+        run: |
+          echo "::error::Not on latest/: $INCOMPLETE_RELEASE. Re-run the failed jobs to finish this release."
+          exit 1
