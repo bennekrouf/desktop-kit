@@ -15,10 +15,12 @@ impl Temp {
     fn places(&self) -> Places {
         Places {
             desktop: Some(self.0.join("Claude/claude_desktop_config.json")),
-            vscode: Some(self.0.join("Code/User/mcp.json")),
+            cursor: Some(self.0.join(".cursor/mcp.json")),
             claude_json: Some(self.0.join(".claude.json")),
+            hermes_yaml: Some(self.0.join(".hermes/config.yaml")),
             claude: None,
             codex: None,
+            hermes: None,
             path: std::env::var_os("PATH").unwrap_or_default(),
             vars: vec![
                 ("CLAUDE_CONFIG_DIR".into(), self.0.display().to_string()),
@@ -86,16 +88,16 @@ fn an_empty_file_and_one_without_servers_are_filled() {
 fn a_file_that_is_not_plain_json_is_left_alone() {
     let t = Temp::new("jsonc");
     let p = t.places();
-    let file = p.vscode.clone().unwrap();
+    let file = p.cursor.clone().unwrap();
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let text = "{\n  // mine\n  \"servers\": {},\n}\n";
+    let text = "{\n  // mine\n  \"mcpServers\": {},\n}\n";
     std::fs::write(&file, text).unwrap();
-    let why = p.install(Client::VsCode, "trackcut", "/x").unwrap_err();
+    let why = p.install(Client::Cursor, "trackcut", "/x").unwrap_err();
     assert!(why.contains("left alone"), "{why}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     assert!(!beside(&file, ".mayorana.bak").exists());
     assert!(matches!(
-        p.state(Client::VsCode, "trackcut", "/x"),
+        p.state(Client::Cursor, "trackcut", "/x"),
         State::Unreadable(_)
     ));
     // Servers that are not an object are not replaced by one either.
@@ -106,12 +108,12 @@ fn a_file_that_is_not_plain_json_is_left_alone() {
 fn a_client_configured_by_file_goes_from_missing_to_installed_and_back() {
     let t = Temp::new("file");
     let p = t.places();
-    for client in [Client::ClaudeDesktop, Client::VsCode] {
+    for client in [Client::ClaudeDesktop, Client::Cursor] {
         let (id, cmd) = ("trackcut", "/A B/trackcut");
         assert_eq!(p.state(client, id, cmd), State::Missing);
         assert!(p.install(client, id, cmd).is_err());
         let file = match client {
-            Client::VsCode => p.vscode.clone().unwrap(),
+            Client::Cursor => p.cursor.clone().unwrap(),
             _ => p.desktop.clone().unwrap(),
         };
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -232,8 +234,9 @@ fn running_servers_are_told_by_the_client_that_started_them() {
             (59400, Some(Client::ClaudeDesktop)),
             (60001, Some(Client::ClaudeCode)),
             (61001, Some(Client::Codex)),
-            (62001, Some(Client::VsCode)),
-            (63001, None),
+            // VS Code is not one of the clients shown.
+            (62001, None),
+            (63001, Some(Client::Cursor)),
             // 64001 is this app's own test.
             (66001, Some(Client::ClaudeCode)),
         ]
@@ -319,4 +322,71 @@ fn an_app_that_will_move_is_not_installed() {
     );
     assert!(unstable("/Volumes/TrackCut/TrackCut.app/Contents/MacOS/trackcut").is_some());
     assert!(unstable("/Applications/TrackCut.app/Contents/MacOS/trackcut").is_none());
+}
+
+#[test]
+fn cursor_gets_its_entry_in_its_own_file_once_it_is_here() {
+    let t = Temp::new("cursor");
+    let p = t.places();
+    assert_eq!(p.state(Client::Cursor, "a", "/x"), State::Missing);
+    std::fs::create_dir_all(t.0.join(".cursor")).unwrap();
+    assert_eq!(p.state(Client::Cursor, "a", "/x"), State::Absent);
+    p.install(Client::Cursor, "a", "/x").unwrap();
+    let text = std::fs::read_to_string(t.0.join(".cursor/mcp.json")).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v["mcpServers"]["a"],
+        json!({ "command": "/x", "args": ["mcp"] })
+    );
+    assert_eq!(p.state(Client::Cursor, "a", "/x"), State::Installed);
+    p.uninstall(Client::Cursor, "a").unwrap();
+    assert_eq!(p.state(Client::Cursor, "a", "/x"), State::Absent);
+}
+
+#[test]
+fn grokbot_is_shown_but_never_installed() {
+    let t = Temp::new("grok");
+    let p = t.places();
+    let state = p.state(Client::GrokBot, "a", "/x");
+    assert_eq!(state, State::Remote);
+    assert!(!state.installable() && !state.added());
+    assert!(p.install(Client::GrokBot, "a", "/x").is_err());
+    assert!(!Client::GrokBot.local());
+}
+
+#[test]
+fn hermes_entries_are_read_from_its_yaml() {
+    let flow = "model: x\nmcp_servers:\n  other:\n    url: https://a\n  trackcut:\n    command: \"/A B/trackcut\"\n    args: [\"mcp\"]\n    enabled: true\nterminal:\n  x: 1\n";
+    assert_eq!(
+        in_hermes(flow, "trackcut"),
+        Some(json!({ "command": "/A B/trackcut", "args": ["mcp"] }))
+    );
+    let block = "mcp_servers:\n  trackcut:\n    command: /x\n    args:\n    - mcp\n  next:\n    command: y\n";
+    assert_eq!(
+        in_hermes(block, "trackcut"),
+        Some(json!({ "command": "/x", "args": ["mcp"] }))
+    );
+    assert_eq!(in_hermes(block, "next").unwrap()["command"], "y");
+    assert_eq!(in_hermes(block, "gitagent"), None);
+    assert_eq!(in_hermes("model: x\n", "trackcut"), None);
+    assert_eq!(in_hermes("", "trackcut"), None);
+}
+
+#[test]
+fn hermes_without_its_command_is_missing_unless_its_file_has_the_entry() {
+    let t = Temp::new("hermes");
+    let p = t.places();
+    assert_eq!(p.state(Client::Hermes, "a", "/x"), State::Missing);
+    assert!(p.install(Client::Hermes, "a", "/x").is_err());
+    std::fs::create_dir_all(t.0.join(".hermes")).unwrap();
+    std::fs::write(
+        t.0.join(".hermes/config.yaml"),
+        "mcp_servers:\n  a:\n    command: /x\n    args: [mcp]\n",
+    )
+    .unwrap();
+    assert_eq!(p.state(Client::Hermes, "a", "/x"), State::Installed);
+    assert_eq!(
+        p.state(Client::Hermes, "a", "/y"),
+        State::Elsewhere("/x".into())
+    );
 }
