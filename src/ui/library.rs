@@ -1,5 +1,5 @@
 //! The media library and the pipeline calendar, the same in every app that shows them: what
-//! PolishCast, TrackCut and PublishKit have made, where each piece stands, and the way to it.
+//! PolishCast, TrackCut, PublishKit and MarkMotion have made, where each piece stands, and the way to it.
 //! Both read the shared [`crate::library`] and follow it as it changes, whichever app changes it.
 
 use dioxus::html::HasFileData;
@@ -305,7 +305,7 @@ pub fn LibraryView(
             if total == 0 {
                 div { class: "kit-lib-empty",
                     p { "Nothing here yet." }
-                    p { "Takes from PolishCast, recordings from TrackCut and posts from PublishKit show up here on their own. Drop videos, audio or pictures here to add them." }
+                    p { "Takes from PolishCast, recordings from TrackCut, posts from PublishKit and logo animations from MarkMotion show up here on their own. Drop videos, audio or pictures here to add them." }
                 }
             } else if shown.is_empty() {
                 p { class: "kit-lib-empty", "Nothing matches." }

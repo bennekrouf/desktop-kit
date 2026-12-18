@@ -187,7 +187,7 @@ pub fn FilePicker(
                     if total == 0 {
                         div { class: "kit-pick-empty",
                             p { "Nothing in the library fits yet." }
-                            p { "What PolishCast, TrackCut and PublishKit make shows here on its own. Drop a file here or choose one from the disk below." }
+                            p { "What PolishCast, TrackCut, PublishKit and MarkMotion make shows here on its own. Drop a file here or choose one from the disk below." }
                         }
                     } else if shown.is_empty() {
                         p { class: "kit-pick-empty", "Nothing matches “{q}”." }
