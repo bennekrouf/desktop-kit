@@ -1,5 +1,5 @@
-//! The media library's MCP tools, the same in every app's server: what PolishCast, TrackCut and
-//! PublishKit made and where it stands, the calendar of it, and ideas planned ahead. An app adds
+//! The media library's MCP tools, the same in every app's server: what PolishCast, TrackCut,
+//! PublishKit and MarkMotion made and where it stands, the calendar of it, and ideas planned ahead. An app adds
 //! [`tools`] to its list, tries [`call`] before its own tools, and appends [`INSTRUCTIONS`].
 
 use super::{Item, Kind, Status};
@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 /// What a client is told about the tools, after the app's own instructions.
-pub const INSTRUCTIONS: &str = "The media library is shared by PolishCast, TrackCut and PublishKit: every take, \
-recording and post, with its status (planned, recording, polishing, ready, queued, posted, published), files, \
+pub const INSTRUCTIONS: &str = "The media library is shared by PolishCast, TrackCut, PublishKit and MarkMotion: every \
+take, recording, post and logo animation, with its status (planned, recording, polishing, ready, queued, posted, published), files, \
 tags and the drafts it went into. list_media searches it, get_media reads one item, calendar gives what is \
 planned, scheduled or done day by day. plan_media puts an idea on the calendar before anything is made, with \
 its outline or script as notes; fulfil_plan hands it to the take, recording or post made for it. \
@@ -24,15 +24,15 @@ pub fn tools() -> Vec<Value> {
         json!({
             "name": "list_media",
             "description": "Items in the media library every Mayorana app shares, newest first: takes from \
-                            PolishCast, recordings from TrackCut, posts from PublishKit, files added by hand and \
-                            planned ideas. Each with its status, day, files, tags and the drafts it is in.",
+                            PolishCast, recordings from TrackCut, posts from PublishKit, logo animations from \
+                            MarkMotion, files added by hand and planned ideas. Each with its status, day, files, tags and the drafts it is in.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Words that must all be in its title, tags, kind, status, network or file names." },
                     "kind": { "type": "string", "enum": kinds },
                     "status": { "type": "string", "enum": statuses },
-                    "app": { "type": "string", "enum": ["polishcast", "trackcut", "publishkit", "library"] },
+                    "app": { "type": "string", "enum": ["polishcast", "trackcut", "publishkit", "markmotion", "library"] },
                     "limit": { "type": "integer", "description": "Default 50." },
                 },
             },

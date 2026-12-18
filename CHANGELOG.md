@@ -9,6 +9,8 @@ in the pull request that takes the change; this file is the kit's history.
 
 ### Added
 
+- MarkMotion among the apps that share the media library: its logo animations
+  show under its name, open it, and can be picked out in `list_media`.
 - Install & restart for builds behind a sign-in: an app calls
   `self_update::set_source` with how to get the `Authorization` header for a
   download and a web page to fetch the build by hand. The header reaches `curl`
