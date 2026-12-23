@@ -108,6 +108,11 @@ pub struct Answer {
     /// When the current month ends (RFC 3339).
     #[serde(default)]
     pub period_end: String,
+    /// Whether a new period brings new credits. False for a licence granted by
+    /// hand: its credits are for the whole period, and it ends with it. `None`
+    /// in answers from before api0 said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refills: Option<bool>,
     #[serde(default)]
     pub credits: Credits,
     #[serde(default)]
@@ -148,14 +153,27 @@ impl Answer {
         self.active && self.products.is_empty()
     }
 
-    /// "Renews on …", or "Ends on …" once cancelled.
+    /// Whether it carries on into a new period, with new credits. Not once
+    /// cancelled, nor when it was granted by hand.
+    pub fn renews(&self) -> bool {
+        !self.cancel_at_period_end && self.refills != Some(false)
+    }
+
+    /// "Renews on …", or "Ends on …" once cancelled or when granted by hand.
     pub fn renewal(&self) -> String {
-        let verb = if self.cancel_at_period_end {
-            "Ends"
-        } else {
-            "Renews"
-        };
+        let verb = if !self.renews() { "Ends" } else { "Renews" };
         format!("{verb} on {}", self.period_end_day())
+    }
+
+    /// "42 AI credits left this month", or without the month on a licence
+    /// granted by hand, whose credits don't come back.
+    pub fn credits_left(&self) -> String {
+        let when = if self.refills == Some(false) {
+            ""
+        } else {
+            " this month"
+        };
+        format!("{} AI credits left{when}", self.credits.left)
     }
 }
 
@@ -576,6 +594,24 @@ mod tests {
         assert_eq!(a.plan.name, "Studio");
         assert_eq!(a.credits.left, 380);
         assert_eq!(a.renewal(), "Ends on 2026-11-21");
+    }
+
+    #[test]
+    fn a_licence_granted_by_hand_ends_and_does_not_renew() {
+        let read = |refills: &str| -> Answer {
+            serde_json::from_str(&format!(
+                r#"{{"period_end":"2027-11-22T00:00:00Z"{refills}}}"#
+            ))
+            .unwrap()
+        };
+        let granted = read(r#","refills":false"#);
+        assert!(!granted.renews());
+        assert_eq!(granted.renewal(), "Ends on 2027-11-22");
+        assert_eq!(granted.credits_left(), "0 AI credits left");
+        assert_eq!(read("").credits_left(), "0 AI credits left this month");
+        assert_eq!(read(r#","refills":true"#).renewal(), "Renews on 2027-11-22");
+        // An answer from before api0 said reads as it did.
+        assert_eq!(read("").renewal(), "Renews on 2027-11-22");
     }
 
     // ── The signature ────────────────────────────────────────────────────

@@ -203,7 +203,7 @@ pub fn ProWindow(
                     }
                     p { class: "kit-pro-done-sub", "{a.plan.name} plan for {a.email}." }
                     p { class: "kit-pro-hint",
-                        "{a.credits.left} AI credits left this month"
+                        "{a.credits_left()}"
                         br {}
                         "{a.renewal()}"
                     }
