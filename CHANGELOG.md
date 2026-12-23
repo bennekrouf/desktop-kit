@@ -43,6 +43,9 @@ in the pull request that takes the change; this file is the kit's history.
 
 ### Fixed
 
+- A licence granted by hand reads "Ends on …" instead of "Renews on …", and
+  its credits no longer say "this month": they don't refill. api0 says which it
+  is in `refills`; an answer without it reads as before.
 - Install & restart no longer builds a folder name out of the version in
   `latest.json`. A version written as a path (`9.0.0-/../../Documents`)
   passed for a newer release, and the installer then downloaded into that
